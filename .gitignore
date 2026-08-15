@@ -1,0 +1,75 @@
+# === Firmware (CMake / arm-none-eabi-gcc) ===
+build/
+cmake-build-*/
+*.elf
+*.bin
+*.hex
+*.map
+*.lst
+*.o
+*.a
+*.d
+*.su
+compile_commands.json
+
+# CubeMX / CubeIDE artifacts (keep the .ioc, ignore IDE clutter)
+.mxproject
+.settings/
+.project
+.cproject
+Debug/
+Release/
+*.launch
+
+# === Gateware (Intel Quartus, MAX 10) ===
+gateware/**/db/
+gateware/**/incremental_db/
+gateware/**/output_files/
+gateware/**/simulation/
+gateware/**/greybox_tmp/
+gateware/**/.qsys_edit/
+*.qws
+*.rpt
+*.summary
+*.smsg
+*.pin
+*.sld
+*.done
+*.jdi
+*.sof
+*.pof
+c5_pin_model_dump.txt
+
+# ModelSim / Questa
+transcript
+vsim.wlf
+work/
+*.vstf
+
+# === Python tools (ADEV / capture scripts) ===
+__pycache__/
+*.pyc
+.venv/
+venv/
+.ipynb_checkpoints/
+*.egg-info/
+
+# Captured data & plots (commit curated results only, under docs/)
+tools/captures/
+*.csv.gz
+*.log
+
+# === Editors / OS ===
+.vscode/*
+!.vscode/extensions.json
+!.vscode/launch.json
+!.vscode/tasks.json
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# === Claude Code local state ===
+.claude/*
+!.claude/settings.json
