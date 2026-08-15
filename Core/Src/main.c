@@ -41,7 +41,14 @@
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
 
-/* Set to 0 to drop the USART3 (ST-Link VCP, 115200 8N1) sample trace. */
+/*
+ * Sample trace on USART3, which on this board is the ST-Link virtual COM port:
+ * open it in a terminal at 115200 baud, 8 data bits, no parity, 1 stop bit.
+ *
+ * Set to 0 to compile the trace out entirely. It is behind a #define rather
+ * than a runtime flag so that turning it off costs nothing at all - the
+ * preprocessor removes the code before the compiler ever sees it.
+ */
 #define BMP384_UART_TRACE   1
 
 /* USER CODE END PD */
@@ -55,19 +62,52 @@
 
 /* USER CODE BEGIN PV */
 
-/* BMP384 pressure / temperature sensor on I2C4 (PB8/PB9), sampled once per
-   TIM7 update event. TIM7 runs at 250 MHz / 10001 / 50001 = 0.5 Hz. */
+/*
+ * BMP384 pressure / temperature sensor, wired to I2C4 on PB8 (SCL) and PB9
+ * (SDA). One reading is taken per TIM7 update event.
+ *
+ * The timer sets the sampling rate: rate = f_TIM7 / ((PSC + 1) * (ARR + 1)),
+ * with TIM7 clocked from APB1 at 250 MHz. Both register fields count from
+ * zero, which is why each divisor is one more than the value programmed.
+ * With PSC = 24999 the counter ticks at 250 MHz / 25000 = 10 kHz (0.1 ms per
+ * tick), and with ARR = 4999 it rolls over every 5000 ticks - so exactly
+ * 500 ms, or 2 Hz. Change these in CubeMX, not here: tim.c is generated.
+ *
+ * This is the handle for our one sensor. It holds the bus, the address and the
+ * chip's factory calibration, and every driver call takes it as its first
+ * argument - so fitting a second BMP384 later would just mean a second handle.
+ */
 static BMP384_HandleTypeDef hbmp384;
 
-/* Set from the TIM7 interrupt, consumed by the main loop. The I2C exchange is
-   deliberately kept out of the ISR: a forced-mode conversion needs ~20 ms. */
+/*
+ * The handshake between the timer interrupt and the main loop.
+ *
+ * The interrupt does not read the sensor itself. A forced-mode conversion
+ * takes about 20 ms, and an interrupt handler that blocks for 20 ms starves
+ * every other interrupt in the system - including the SysTick that HAL_Delay()
+ * and HAL_GetTick() depend on, which is how you deadlock a program. So the ISR
+ * does the one thing it can do instantly: it sets a flag and returns. The main
+ * loop notices the flag and does the slow work at its leisure.
+ *
+ * 'volatile' is essential here. It tells the compiler this variable can change
+ * behind its back, so it must re-read it from memory every time. Without it,
+ * the optimiser sees a loop that tests a variable nothing in the loop modifies
+ * and is entitled to hoist the read out - producing a loop that spins forever
+ * on a stale value. Any variable shared between an ISR and normal code needs
+ * it.
+ */
 static volatile uint8_t bmp384_sample_due;
 
-/* Latest results, kept as globals so they can be watched over the debugger. */
-BMP384_Data_t   bmp384_last_sample;
-uint32_t        bmp384_sample_count;
-BMP384_Status_t bmp384_init_status   = BMP384_OK;
-BMP384_Status_t bmp384_sample_status = BMP384_OK;
+/*
+ * Latest results. Deliberately globals rather than locals: globals live at a
+ * fixed address for the whole run, so you can add them to a debugger watch or
+ * live-expression window and see each new reading land without setting a
+ * single breakpoint.
+ */
+BMP384_Data_t   bmp384_last_sample;    /* Most recent temperature + pressure */
+uint32_t        bmp384_sample_count;   /* Successful readings since boot     */
+BMP384_Status_t bmp384_init_status   = BMP384_OK;   /* Result of start-up    */
+BMP384_Status_t bmp384_sample_status = BMP384_OK;   /* Result of last read   */
 
 /* USER CODE END PV */
 
@@ -127,12 +167,27 @@ int main(void)
   MX_TIM7_Init();
   /* USER CODE BEGIN 2 */
 
-  /* SparkFun Qwiic Pressure Sensor (BMP384) ships with the ADR jumper set for
-     0x77. Solder the jumper to the alternate pads for BMP384_I2C_ADDR_PRIMARY. */
+  /*
+   * Bring up the sensor. This must happen after MX_I2C4_Init() above, because
+   * the driver talks over that bus immediately - it reads the chip ID and the
+   * factory calibration before returning.
+   *
+   * The SparkFun Qwiic Pressure Sensor (BMP384) ships with its ADR jumper set
+   * for address 0x77, which is BMP384_I2C_ADDR_SECONDARY. A bare sensor with
+   * SDO tied low would instead be BMP384_I2C_ADDR_PRIMARY (0x76).
+   */
   bmp384_init_status = BMP384_Init(&hbmp384, &hi2c4, BMP384_I2C_ADDR_SECONDARY);
   if (bmp384_init_status == BMP384_OK)
   {
-    /* Only run the 0.5 Hz sample tick once the sensor is known good. */
+    /*
+     * Start TIM7 in interrupt mode. HAL_TIM_Base_Start_IT() (as opposed to
+     * plain HAL_TIM_Base_Start()) is what enables the update interrupt, so
+     * that HAL_TIM_PeriodElapsedCallback() below is called on every rollover.
+     *
+     * We only start it once the sensor has answered. There is no point pacing
+     * reads of a device that is not there - and this way a wiring fault shows
+     * up as one clear message at boot instead of an error every two seconds.
+     */
     if (HAL_TIM_Base_Start_IT(&htim7) != HAL_OK)
     {
       Error_Handler();
@@ -140,6 +195,8 @@ int main(void)
   }
   else
   {
+    /* Sensor missing or miswired. Say so and carry on; the rest of the
+       application does not depend on it. */
     BMP384_TraceError("init", bmp384_init_status);
   }
 
@@ -152,11 +209,24 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+
+    /*
+     * The deferred half of the timer handshake. The ISR raised the flag; here
+     * is where the actual work happens, safely outside interrupt context.
+     *
+     * Clear the flag BEFORE doing the work, not after. If TIM7 fires again
+     * while we are mid-conversion, clearing first means that tick is recorded
+     * and we come straight back round for it; clearing afterwards would wipe
+     * it out and silently drop a sample.
+     */
     if (bmp384_sample_due != 0U)
     {
       bmp384_sample_due = 0U;
 
+      /* Blocks for roughly 20 ms while the sensor converts. That is fine in
+         the main loop - it would not be in the ISR. */
       bmp384_sample_status = BMP384_Measure(&hbmp384, &bmp384_last_sample);
+
       if (bmp384_sample_status == BMP384_OK)
       {
         bmp384_sample_count++;
@@ -164,6 +234,8 @@ int main(void)
       }
       else
       {
+        /* Report and keep going. A single dropped reading is not a reason to
+           stop the program; the next tick will try again in 500 ms. */
         BMP384_TraceError("measure", bmp384_sample_status);
       }
     }
@@ -232,8 +304,16 @@ void SystemClock_Config(void)
 /* USER CODE BEGIN 4 */
 
 /**
-  * @brief  Timer update callback. TIM7 paces the sensor at 0.5 Hz; the actual
-  *         I2C exchange is deferred to the main loop.
+  * @brief  Timer update callback - the sensor's heartbeat.
+  *
+  * The HAL calls this from inside TIM7_IRQHandler() (see stm32h5xx_it.c) every
+  * time a timer's counter rolls over. Note the name: it is a single shared
+  * callback for ALL timers, not one per timer. That is why the first thing it
+  * does is check which timer called it - TIM6 is also running with interrupts
+  * enabled and would otherwise trigger a sensor read too.
+  *
+  * Everything here runs in interrupt context, so it stays as short as
+  * physically possible: set a flag, return. The main loop picks it up.
   */
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
@@ -244,8 +324,19 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 }
 
 /**
-  * @brief  Emit one sample on USART3. Formatted with integer arithmetic so the
-  *         reduced-size newlib printf (nano.specs) is enough.
+  * @brief  Print one sample on USART3 (the ST-Link virtual COM port).
+  *
+  * The formatting looks roundabout because it avoids printf's %f. This project
+  * links the cut-down newlib ("nano.specs"), whose printf leaves out
+  * floating-point support unless you pass an extra linker flag to pull it back
+  * in - and that flag costs several KB of flash. Converting to integers first
+  * sidesteps the issue entirely.
+  *
+  * The trick is to scale, round, then split. 23.4567 C becomes 23457
+  * millidegrees; dividing by 1000 gives the whole part and the remainder gives
+  * the fraction, printed with %03ld so that 23.007 does not come out as
+  * "23.7". The sign is handled separately because integer division truncates
+  * towards zero, which would print -0.5 as "0.-500".
   */
 static void BMP384_TraceSample(const BMP384_Data_t *data)
 {
@@ -256,6 +347,9 @@ static void BMP384_TraceSample(const BMP384_Data_t *data)
   int32_t abs_mc  = (milli_c < 0) ? -milli_c : milli_c;
   int len;
 
+  /* snprintf, not sprintf: it is told the size of the buffer and will not
+     write past the end of it. Use it as a habit - a buffer overrun here would
+     corrupt whatever happens to sit next to 'line' on the stack. */
   len = snprintf(line, sizeof(line),
                  "BMP384 T=%s%ld.%03ld C  P=%ld.%02ld hPa\r\n",
                  (milli_c < 0) ? "-" : "",
@@ -273,6 +367,11 @@ static void BMP384_TraceSample(const BMP384_Data_t *data)
 
 /**
   * @brief  Report a driver failure on USART3.
+  *
+  * The number printed is the BMP384_Status_t enum value - look it up in
+  * bmp384.h. The one you are most likely to see is 1 (BMP384_ERR_I2C), which
+  * means nothing acknowledged on the bus: wrong address, sensor not powered,
+  * or missing pull-up resistors.
   */
 static void BMP384_TraceError(const char *what, BMP384_Status_t status)
 {
