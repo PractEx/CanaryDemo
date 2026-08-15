@@ -19,6 +19,7 @@
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
 #include "eth.h"
+#include "i2c.h"
 #include "icache.h"
 #include "tim.h"
 #include "usart.h"
@@ -27,7 +28,9 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-
+#include "bmp384.h"
+#include <math.h>
+#include <stdio.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -37,6 +40,9 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+
+/* Set to 0 to drop the USART3 (ST-Link VCP, 115200 8N1) sample trace. */
+#define BMP384_UART_TRACE   1
 
 /* USER CODE END PD */
 
@@ -49,13 +55,28 @@
 
 /* USER CODE BEGIN PV */
 
+/* BMP384 pressure / temperature sensor on I2C4 (PB8/PB9), sampled once per
+   TIM7 update event. TIM7 runs at 250 MHz / 10001 / 50001 = 0.5 Hz. */
+static BMP384_HandleTypeDef hbmp384;
+
+/* Set from the TIM7 interrupt, consumed by the main loop. The I2C exchange is
+   deliberately kept out of the ISR: a forced-mode conversion needs ~20 ms. */
+static volatile uint8_t bmp384_sample_due;
+
+/* Latest results, kept as globals so they can be watched over the debugger. */
+BMP384_Data_t   bmp384_last_sample;
+uint32_t        bmp384_sample_count;
+BMP384_Status_t bmp384_init_status   = BMP384_OK;
+BMP384_Status_t bmp384_sample_status = BMP384_OK;
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 static void MPU_Config(void);
 /* USER CODE BEGIN PFP */
-
+static void BMP384_TraceSample(const BMP384_Data_t *data);
+static void BMP384_TraceError(const char *what, BMP384_Status_t status);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -102,7 +123,25 @@ int main(void)
   MX_TIM1_Init();
   MX_TIM6_Init();
   MX_USART2_UART_Init();
+  MX_I2C4_Init();
+  MX_TIM7_Init();
   /* USER CODE BEGIN 2 */
+
+  /* SparkFun Qwiic Pressure Sensor (BMP384) ships with the ADR jumper set for
+     0x77. Solder the jumper to the alternate pads for BMP384_I2C_ADDR_PRIMARY. */
+  bmp384_init_status = BMP384_Init(&hbmp384, &hi2c4, BMP384_I2C_ADDR_SECONDARY);
+  if (bmp384_init_status == BMP384_OK)
+  {
+    /* Only run the 0.5 Hz sample tick once the sensor is known good. */
+    if (HAL_TIM_Base_Start_IT(&htim7) != HAL_OK)
+    {
+      Error_Handler();
+    }
+  }
+  else
+  {
+    BMP384_TraceError("init", bmp384_init_status);
+  }
 
   /* USER CODE END 2 */
 
@@ -113,6 +152,21 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+    if (bmp384_sample_due != 0U)
+    {
+      bmp384_sample_due = 0U;
+
+      bmp384_sample_status = BMP384_Measure(&hbmp384, &bmp384_last_sample);
+      if (bmp384_sample_status == BMP384_OK)
+      {
+        bmp384_sample_count++;
+        BMP384_TraceSample(&bmp384_last_sample);
+      }
+      else
+      {
+        BMP384_TraceError("measure", bmp384_sample_status);
+      }
+    }
   }
   /* USER CODE END 3 */
 }
@@ -176,6 +230,66 @@ void SystemClock_Config(void)
 }
 
 /* USER CODE BEGIN 4 */
+
+/**
+  * @brief  Timer update callback. TIM7 paces the sensor at 0.5 Hz; the actual
+  *         I2C exchange is deferred to the main loop.
+  */
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+{
+  if (htim->Instance == TIM7)
+  {
+    bmp384_sample_due = 1U;
+  }
+}
+
+/**
+  * @brief  Emit one sample on USART3. Formatted with integer arithmetic so the
+  *         reduced-size newlib printf (nano.specs) is enough.
+  */
+static void BMP384_TraceSample(const BMP384_Data_t *data)
+{
+#if BMP384_UART_TRACE
+  char line[64];
+  int32_t milli_c = (int32_t)lroundf(data->temperature_c * 1000.0f);
+  int32_t pascal  = (int32_t)lroundf(data->pressure_pa);
+  int32_t abs_mc  = (milli_c < 0) ? -milli_c : milli_c;
+  int len;
+
+  len = snprintf(line, sizeof(line),
+                 "BMP384 T=%s%ld.%03ld C  P=%ld.%02ld hPa\r\n",
+                 (milli_c < 0) ? "-" : "",
+                 (long)(abs_mc / 1000), (long)(abs_mc % 1000),
+                 (long)(pascal / 100), (long)(pascal % 100));
+
+  if (len > 0)
+  {
+    HAL_UART_Transmit(&huart3, (uint8_t *)line, (uint16_t)len, 100U);
+  }
+#else
+  (void)data;
+#endif
+}
+
+/**
+  * @brief  Report a driver failure on USART3.
+  */
+static void BMP384_TraceError(const char *what, BMP384_Status_t status)
+{
+#if BMP384_UART_TRACE
+  char line[64];
+  int len = snprintf(line, sizeof(line),
+                     "BMP384 %s failed, status %d\r\n", what, (int)status);
+
+  if (len > 0)
+  {
+    HAL_UART_Transmit(&huart3, (uint8_t *)line, (uint16_t)len, 100U);
+  }
+#else
+  (void)what;
+  (void)status;
+#endif
+}
 
 /* USER CODE END 4 */
 
