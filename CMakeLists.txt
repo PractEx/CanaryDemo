@@ -68,3 +68,21 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
 
     # Add user defined libraries
 )
+
+#
+# Licensing
+#
+# This project is licensed under the Apache License, Version 2.0 (see LICENSE).
+# Bundled third-party components keep their own terms - see NOTICE for the
+# inventory, which includes BSD-3-Clause code in the STM32 HAL driver.
+#
+# Copy both files next to the build artifacts so that a binary handed to
+# someone else never arrives without the license text that has to accompany it.
+add_custom_command(TARGET ${CMAKE_PROJECT_NAME} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE
+            ${CMAKE_CURRENT_SOURCE_DIR}/NOTICE
+            $<TARGET_FILE_DIR:${CMAKE_PROJECT_NAME}>
+    COMMENT "Staging LICENSE and NOTICE alongside the build output"
+    VERBATIM
+)
