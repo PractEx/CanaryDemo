@@ -57,9 +57,8 @@ void Error_Handler(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
-#define GPS_PPS_Pin GPIO_PIN_0
-#define GPS_PPS_GPIO_Port GPIOA
-#define GPS_PPS_EXTI_IRQn EXTI0_IRQn
+#define GNSS_PPS_IN_Pin GPIO_PIN_0
+#define GNSS_PPS_IN_GPIO_Port GPIOA
 #define ETH_PPS_OUT_Pin GPIO_PIN_5
 #define ETH_PPS_OUT_GPIO_Port GPIOB
 
