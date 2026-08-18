@@ -1,0 +1,72 @@
+{
+    // Tasks build and run things; launch.json only attaches a debugger.
+    // The host unit tests never touch the board, so they belong here.
+    //
+    // Run with: Terminal > Run Task..., or Ctrl+Shift+P > "Tasks: Run Task".
+    // "Test: run host tests" is the default test task, so Ctrl+Shift+P >
+    // "Tasks: Run Test Task" runs it directly.
+    "version": "2.0.0",
+    "tasks": [
+        {
+            // The one you want most of the time: builds and runs both suites.
+            "label": "Test: run host tests",
+            "type": "shell",
+            "command": "wsl make -C Tests test",
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "group": {
+                "kind": "test",
+                "isDefault": true
+            },
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated",
+                "clear": true
+            },
+            // Turns gcc errors into clickable entries in the Problems panel.
+            // The compiler reports paths relative to Tests/ (because make runs
+            // with -C Tests), so that is what fileLocation has to resolve
+            // against - both "test_bmp384.c" and "../Drivers/..." then work.
+            "problemMatcher": {
+                "base": "$gcc",
+                "fileLocation": [
+                    "relative",
+                    "${workspaceFolder}/Tests"
+                ]
+            }
+        },
+        {
+            // Compile only - useful when you just want the warnings.
+            "label": "Test: build host tests",
+            "type": "shell",
+            "command": "wsl make -C Tests",
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            // Deliberately NOT in the "build" group - Ctrl+Shift+B stays
+            // pointed at the firmware build the STM32 extension provides.
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated",
+                "clear": true
+            },
+            "problemMatcher": {
+                "base": "$gcc",
+                "fileLocation": [
+                    "relative",
+                    "${workspaceFolder}/Tests"
+                ]
+            }
+        },
+        {
+            "label": "Test: clean host tests",
+            "type": "shell",
+            "command": "wsl make -C Tests clean",
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": []
+        }
+    ]
+}

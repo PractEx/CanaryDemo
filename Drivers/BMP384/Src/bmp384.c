@@ -519,13 +519,18 @@ uint32_t BMP384_GetConversionTimeMs(const BMP384_HandleTypeDef *handle)
    * + 392 us + 2^osr_p * 2020 us         pressure channel
    * + 163 us + 2^osr_t * 2020 us         temperature channel
    *
-   * "1UL << osr" is how you compute 2^osr: shifting left by n multiplies by
+   * "1 << osr" is how you compute 2^osr: shifting left by n multiplies by
    * 2^n, and it is cheaper than calling pow(). Because the enum values are
    * 0..5 for x1..x32, the enum doubles as the shift count.
+   *
+   * The literal is cast to uint32_t rather than written as 1UL: on this
+   * target unsigned long is 32 bits, but on a 64-bit host - where the unit
+   * tests build - it is 64, and the result would then be narrowed on
+   * assignment. Being explicit about the width keeps both builds identical.
    */
   us = 234U + 392U + 163U;
-  us += (1UL << (uint32_t)handle->config.osr_pressure) * 2020U;
-  us += (1UL << (uint32_t)handle->config.osr_temperature) * 2020U;
+  us += ((uint32_t)1U << (uint32_t)handle->config.osr_pressure) * 2020U;
+  us += ((uint32_t)1U << (uint32_t)handle->config.osr_temperature) * 2020U;
 
   /* Convert to milliseconds, rounding UP so we never wait too little. The
      "+ 999" is the standard trick for integer round-up division. */

@@ -16,7 +16,21 @@
                 {
                     "imageFileName": "${workspaceFolder}/build/Debug/CanaryDemo.elf"
                 }
-            ]
+            ],
+            // Live Watch polls variables over SWD while the target keeps
+            // RUNNING - no breakpoint, no halt. That is the whole point: a
+            // breakpoint in a 1 Hz sampling loop changes the timing you are
+            // trying to observe, whereas this does not.
+            //
+            // Open it with: View > Open View... > "Live Watch", then add
+            // expressions with the + button.
+            //
+            // samplesPerSecond is a STRING in this adapter's schema, not a
+            // number - "4" works, 4 does not.
+            "liveWatch": {
+                "enabled": true,
+                "samplesPerSecond": "4"
+            }
         },
         {
             "type": "stlinkgdbtarget",
@@ -30,7 +44,15 @@
                 {
                     "imageFileName": "${workspaceFolder}/build/Release/CanaryDemo.elf"
                 }
-            ]
+            ],
+            // Enabled here too, but expect it to be far less useful: the
+            // Release build is compiled -Os -g0 (see cmake/gcc-arm-none-eabi
+            // .cmake), so there is no debug information for expressions to
+            // resolve against, and -Os will have optimised much of it away.
+            "liveWatch": {
+                "enabled": true,
+                "samplesPerSecond": "4"
+            }
         }
     ]
 }
