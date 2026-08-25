@@ -45,3 +45,14 @@ STM32CubeMX generated sources
            defers to "the LICENSE file in the root directory of this software
            component" - that is, the Apache-2.0 LICENSE alongside this NOTICE.
            This is the arrangement STM32CubeMX generates them for.
+
+--------------------------------------------------------------------------------
+Sensor drivers and host tests
+  Paths:   Drivers/BMP384/, Drivers/TMP117/, Drivers/GNSS/, Tests/
+  Terms:   Apache License, Version 2.0 (part of this project)
+  Note:    Original implementations. They implement register maps and
+           conversion algorithms documented in the Bosch Sensortec BMP384 and
+           Texas Instruments TMP117 datasheets and the NMEA 0183 sentence
+           format; no vendor source code is
+           included in, or derived from, this work. The host test suite has no
+           third-party dependencies.
