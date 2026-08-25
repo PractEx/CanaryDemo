@@ -79,6 +79,12 @@
 /* Slack added to the calculated conversion time, to absorb clock tolerance. */
 #define BMP384_CONV_MARGIN_MS       5U
 
+/* Extra time past conv_time_ms before a non-blocking measurement is
+   abandoned. Backstop for an unresponsive sensor, not a timing allowance -
+   without it a sensor that stops answering would wedge the state machine and
+   no further readings would ever be attempted. */
+#define BMP384_GRACE_MS             50U
+
 /* Private function prototypes -----------------------------------------------*/
 static BMP384_Status_t BMP384_ReadRegs(BMP384_HandleTypeDef *handle,
                                        uint8_t reg,
@@ -348,6 +354,10 @@ BMP384_Status_t BMP384_Init(BMP384_HandleTypeDef *handle,
   handle->addr = addr;
   handle->chip_id = 0U;
   handle->conv_time_ms = 0U;
+  handle->state = BMP384_STATE_IDLE;
+  handle->ready_at = 0U;
+  handle->expire_at = 0U;
+  handle->last_status = BMP384_OK;
 
   /* Step 1: confirm something is there, and that it is the right something. */
   status = BMP384_ReadRegs(handle, BMP384_REG_CHIP_ID, &handle->chip_id, 1U);
@@ -676,4 +686,78 @@ BMP384_Status_t BMP384_Measure(BMP384_HandleTypeDef *handle,
   }
 
   return BMP384_ReadData(handle, data);
+}
+
+BMP384_Status_t BMP384_Start(BMP384_HandleTypeDef *handle)
+{
+  BMP384_Status_t status;
+
+  if (handle == NULL)
+  {
+    return BMP384_ERR_PARAM;
+  }
+
+  status = BMP384_TriggerMeasurement(handle);
+  if (status != BMP384_OK)
+  {
+    handle->last_status = status;
+    handle->state = BMP384_STATE_IDLE;
+    return status;
+  }
+
+  handle->ready_at  = HAL_GetTick() + handle->conv_time_ms;
+  handle->expire_at = handle->ready_at + BMP384_GRACE_MS;
+  handle->state     = BMP384_STATE_CONVERTING;
+  handle->last_status = BMP384_OK;
+
+  return BMP384_OK;
+}
+
+BMP384_Result_t BMP384_Process(BMP384_HandleTypeDef *handle,
+                               BMP384_Data_t *data)
+{
+  bool ready = false;
+
+  if ((handle == NULL) || (data == NULL))
+  {
+    return BMP384_SAMPLE_FAILED;
+  }
+
+  if (handle->state != BMP384_STATE_CONVERTING)
+  {
+    return BMP384_IDLE;
+  }
+
+  /* Wraparound-safe deadline comparison - see BMP384_Measure(). */
+  if ((int32_t)(HAL_GetTick() - handle->ready_at) < 0)
+  {
+    return BMP384_BUSY;
+  }
+
+  handle->last_status = BMP384_IsDataReady(handle, &ready);
+  if (handle->last_status != BMP384_OK)
+  {
+    handle->state = BMP384_STATE_IDLE;
+    return BMP384_SAMPLE_FAILED;
+  }
+
+  if (!ready)
+  {
+    /* Late. Allow the grace period, then give up rather than staying in this
+       state forever and never sampling again. */
+    if ((int32_t)(HAL_GetTick() - handle->expire_at) >= 0)
+    {
+      handle->last_status = BMP384_ERR_TIMEOUT;
+      handle->state = BMP384_STATE_IDLE;
+      return BMP384_SAMPLE_FAILED;
+    }
+
+    return BMP384_BUSY;
+  }
+
+  handle->last_status = BMP384_ReadData(handle, data);
+  handle->state = BMP384_STATE_IDLE;
+
+  return (handle->last_status == BMP384_OK) ? BMP384_SAMPLE_READY
+                                            : BMP384_SAMPLE_FAILED;
 }

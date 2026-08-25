@@ -33,7 +33,7 @@ CFLAGS  += -Wconversion -Wsign-conversion -Wshadow -Wpointer-arith
 
 # Include order matters - see the note above.
 CFLAGS  += -Ifakes -Iframework
-CFLAGS  += -I../Drivers/BMP384/Inc -I../Drivers/TMP117/Inc
+CFLAGS  += -I../Drivers/BMP384/Inc -I../Drivers/TMP117/Inc -I../Drivers/GNSS/Inc
 
 LDLIBS  := -lm
 
@@ -42,7 +42,7 @@ BUILD   := build
 # Sources shared by every test binary.
 COMMON  := fakes/fake_hal.c
 
-TESTS   := $(BUILD)/test_bmp384 $(BUILD)/test_tmp117
+TESTS   := $(BUILD)/test_bmp384 $(BUILD)/test_tmp117 $(BUILD)/test_gnss
 
 .PHONY: all test clean
 all: $(TESTS)
@@ -54,6 +54,10 @@ $(BUILD)/test_bmp384: test_bmp384.c $(COMMON) ../Drivers/BMP384/Src/bmp384.c | $
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
 
 $(BUILD)/test_tmp117: test_tmp117.c $(COMMON) ../Drivers/TMP117/Src/tmp117.c | $(BUILD)
+	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
+
+# No fake HAL needed - gnss.c has no hardware dependency at all.
+$(BUILD)/test_gnss: test_gnss.c ../Drivers/GNSS/Src/gnss.c | $(BUILD)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
 
 # Run every suite. The '|| exit 1' matters: without it make would report

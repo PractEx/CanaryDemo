@@ -59,6 +59,8 @@ void Error_Handler(void);
 /* Private defines -----------------------------------------------------------*/
 #define GNSS_PPS_IN_Pin GPIO_PIN_0
 #define GNSS_PPS_IN_GPIO_Port GPIOA
+#define GNSS_TXR_IN_Pin GPIO_PIN_0
+#define GNSS_TXR_IN_GPIO_Port GPIOE
 
 /* USER CODE BEGIN Private defines */
 

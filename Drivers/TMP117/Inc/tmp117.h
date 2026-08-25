@@ -189,6 +189,22 @@ typedef struct
                                    switch to continuous behaves predictably  */
 } TMP117_Config_t;
 
+/** Where a measurement has got to. Internal to the driver. */
+typedef enum
+{
+  TMP117_STATE_IDLE = 0,      /*!< Nothing in flight                         */
+  TMP117_STATE_CONVERTING     /*!< Conversion started, awaiting the result   */
+} TMP117_State_t;
+
+/** What TMP117_Process() did on this call. */
+typedef enum
+{
+  TMP117_IDLE = 0,        /*!< No measurement running; nothing to do         */
+  TMP117_BUSY,            /*!< Conversion still in progress                  */
+  TMP117_SAMPLE_READY,    /*!< A new reading was written to the out-param    */
+  TMP117_SAMPLE_FAILED    /*!< Reading abandoned; handle->last_status says why */
+} TMP117_Result_t;
+
 /**
   * Driver handle - one per physical sensor.
   *
@@ -203,6 +219,12 @@ typedef struct
   uint8_t            revision;      /*!< DEVICE_ID high 4 bits               */
   uint32_t           conv_time_ms;  /*!< One-shot conversion time, worst case*/
   TMP117_Config_t    config;        /*!< Configuration currently in effect   */
+
+  /* Non-blocking measurement state - see TMP117_Start()/TMP117_Process(). */
+  TMP117_State_t     state;
+  uint32_t           ready_at;      /*!< Tick the conversion should be done  */
+  uint32_t           expire_at;     /*!< Tick we stop waiting for it         */
+  TMP117_Status_t    last_status;   /*!< Why the last attempt failed         */
 } TMP117_HandleTypeDef;
 
 /* Exported functions --------------------------------------------------------*/
@@ -283,6 +305,42 @@ TMP117_Status_t TMP117_Measure(TMP117_HandleTypeDef *handle, float *celsius);
   *         configuration. Determined entirely by the averaging setting.
   */
 uint32_t TMP117_GetConversionTimeMs(const TMP117_HandleTypeDef *handle);
+
+/* --- Non-blocking measurement ---------------------------------------------
+ *
+ * The pair below does the same job as TMP117_Measure() without ever waiting.
+ * Call Start() when you want a reading, then Process() every pass of your main
+ * loop until it returns something other than TMP117_BUSY:
+ *
+ *   if (tick_arrived) { TMP117_Start(&tmp); }
+ *
+ *   switch (TMP117_Process(&tmp, &celsius))
+ *   {
+ *     case TMP117_SAMPLE_READY:  use(celsius);            break;
+ *     case TMP117_SAMPLE_FAILED: report(tmp.last_status); break;
+ *     default:                                            break;
+ *   }
+ *
+ * Process() performs at most one short I2C transaction per call. It waits out
+ * the conversion using conv_time_ms rather than polling the data-ready flag,
+ * so the bus stays idle in between instead of being hammered for the whole
+ * conversion the way TMP117_Measure() does.
+ */
+
+/**
+  * @brief  Begin a measurement and arm its deadlines.
+  * @retval TMP117_OK, or the error that stopped it starting. Calling this
+  *         while a conversion is already running restarts it.
+  */
+TMP117_Status_t TMP117_Start(TMP117_HandleTypeDef *handle);
+
+/**
+  * @brief  Advance the measurement by one step, without blocking.
+  * @param  celsius  Written only when TMP117_SAMPLE_READY is returned; left
+  *                  untouched otherwise, so a failed reading never replaces
+  *                  good data with invented data.
+  */
+TMP117_Result_t TMP117_Process(TMP117_HandleTypeDef *handle, float *celsius);
 
 #ifdef __cplusplus
 }

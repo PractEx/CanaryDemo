@@ -513,6 +513,155 @@ TEST(functions_reject_null_arguments)
   BMP384_GetDefaultConfig(NULL);
 }
 
+
+/* ------------------------------------------------------------------------- */
+/* Non-blocking Start()/Process()                                            */
+/* ------------------------------------------------------------------------- */
+
+TEST(process_is_idle_before_start)
+{
+  I2C_HandleTypeDef hi2c = {0};
+  BMP384_HandleTypeDef bmp;
+  BMP384_Data_t data = {0};
+
+  ASSERT_EQ_INT(BMP384_OK, setup(&bmp, &hi2c));
+  ASSERT_EQ_INT(BMP384_IDLE, BMP384_Process(&bmp, &data));
+  ASSERT_NEAR(0.0f, data.pressure_pa, 0.0001f);
+}
+
+TEST(process_reports_busy_until_conversion_time_elapses)
+{
+  I2C_HandleTypeDef hi2c = {0};
+  BMP384_HandleTypeDef bmp;
+  BMP384_Data_t data = {0};
+
+  ASSERT_EQ_INT(BMP384_OK, setup(&bmp, &hi2c));
+
+  fake_hal_set_tick_per_transfer(0U);   /* Freeze simulated time */
+
+  ASSERT_EQ_INT(BMP384_OK, BMP384_Start(&bmp));
+  ASSERT_EQ_INT(BMP384_BUSY, BMP384_Process(&bmp, &data));
+  ASSERT_NEAR(0.0f, data.pressure_pa, 0.0001f);
+}
+
+TEST(process_yields_the_same_values_as_blocking_measure)
+{
+  I2C_HandleTypeDef hi2c = {0};
+  BMP384_HandleTypeDef bmp;
+  BMP384_Data_t data = {0};
+  int guard;
+
+  ASSERT_EQ_INT(BMP384_OK, setup(&bmp, &hi2c));
+  ASSERT_EQ_INT(BMP384_OK, BMP384_Start(&bmp));
+
+  /* Time advanced explicitly - Process() generates no bus traffic while
+     converting, so the fake clock would otherwise never move. */
+  for (guard = 0; guard < 1000; guard++)
+  {
+    BMP384_Result_t r = BMP384_Process(&bmp, &data);
+    if (r != BMP384_BUSY)
+    {
+      ASSERT_EQ_INT(BMP384_SAMPLE_READY, r);
+      break;
+    }
+    fake_hal_set_tick(fake_hal_get_tick() + 1U);
+  }
+
+  ASSERT_TRUE(guard < 1000);
+
+  /* Same reference values the blocking path is checked against - the two
+     routes through the driver must not disagree. */
+  ASSERT_NEAR(EXPECTED_TEMP_C, data.temperature_c, 0.001f);
+  ASSERT_NEAR(EXPECTED_PA, data.pressure_pa, 0.1f);
+
+  ASSERT_EQ_INT(BMP384_IDLE, BMP384_Process(&bmp, &data));
+}
+
+TEST(process_does_not_poll_the_bus_while_converting)
+{
+  I2C_HandleTypeDef hi2c = {0};
+  BMP384_HandleTypeDef bmp;
+  FakeI2CDevice *dev;
+  BMP384_Data_t data = {0};
+  uint32_t reads_before;
+
+  fake_i2c_reset();
+  dev = make_bmp384((uint32_t)RAW_PRESS, (uint32_t)RAW_TEMP);
+  ASSERT_EQ_INT(BMP384_OK, BMP384_Init(&bmp, &hi2c, BMP384_ADDR));
+
+  fake_hal_set_tick_per_transfer(0U);
+  ASSERT_EQ_INT(BMP384_OK, BMP384_Start(&bmp));
+
+  reads_before = dev->read_count;
+
+  for (int i = 0; i < 50; i++)
+  {
+    ASSERT_EQ_INT(BMP384_BUSY, BMP384_Process(&bmp, &data));
+  }
+
+  /* No bus traffic at all before the conversion could have finished. */
+  ASSERT_EQ_INT(reads_before, dev->read_count);
+}
+
+TEST(process_times_out_when_conversion_never_completes)
+{
+  I2C_HandleTypeDef hi2c = {0};
+  BMP384_HandleTypeDef bmp;
+  FakeI2CDevice *dev;
+  BMP384_Data_t data = {0};
+  int guard;
+
+  fake_i2c_reset();
+  dev = make_bmp384((uint32_t)RAW_PRESS, (uint32_t)RAW_TEMP);
+  ASSERT_EQ_INT(BMP384_OK, BMP384_Init(&bmp, &hi2c, BMP384_ADDR));
+
+  /* Cleared BEFORE Start(), so the trigger write does not arm data-ready. */
+  dev->on_write = NULL;
+  ASSERT_EQ_INT(BMP384_OK, BMP384_Start(&bmp));
+
+  for (guard = 0; guard < 2000; guard++)
+  {
+    if (BMP384_Process(&bmp, &data) == BMP384_SAMPLE_FAILED)
+    {
+      break;
+    }
+    fake_hal_set_tick(fake_hal_get_tick() + 1U);
+  }
+
+  ASSERT_TRUE(guard < 2000);
+  ASSERT_EQ_INT(BMP384_ERR_TIMEOUT, bmp.last_status);
+  ASSERT_EQ_INT(BMP384_IDLE, BMP384_Process(&bmp, &data));
+  ASSERT_NEAR(0.0f, data.pressure_pa, 0.0001f);
+}
+
+TEST(start_reports_bus_failure)
+{
+  I2C_HandleTypeDef hi2c = {0};
+  BMP384_HandleTypeDef bmp;
+  BMP384_Data_t data = {0};
+
+  ASSERT_EQ_INT(BMP384_OK, setup(&bmp, &hi2c));
+
+  fake_i2c_fail_next(1);
+  ASSERT_EQ_INT(BMP384_ERR_I2C, BMP384_Start(&bmp));
+
+  /* Must not be left stranded in CONVERTING. */
+  ASSERT_EQ_INT(BMP384_IDLE, BMP384_Process(&bmp, &data));
+}
+
+TEST(process_rejects_null_arguments)
+{
+  I2C_HandleTypeDef hi2c = {0};
+  BMP384_HandleTypeDef bmp;
+  BMP384_Data_t data;
+
+  ASSERT_EQ_INT(BMP384_OK, setup(&bmp, &hi2c));
+
+  ASSERT_EQ_INT(BMP384_ERR_PARAM, BMP384_Start(NULL));
+  ASSERT_EQ_INT(BMP384_SAMPLE_FAILED, BMP384_Process(NULL, &data));
+  ASSERT_EQ_INT(BMP384_SAMPLE_FAILED, BMP384_Process(&bmp, NULL));
+}
+
 /* ------------------------------------------------------------------------- */
 
 int main(void)
@@ -542,6 +691,14 @@ int main(void)
   RUN_TEST(bus_failure_propagates);
   RUN_TEST(init_reports_config_error_from_sensor);
   RUN_TEST(functions_reject_null_arguments);
+
+  RUN_TEST(process_is_idle_before_start);
+  RUN_TEST(process_reports_busy_until_conversion_time_elapses);
+  RUN_TEST(process_yields_the_same_values_as_blocking_measure);
+  RUN_TEST(process_does_not_poll_the_bus_while_converting);
+  RUN_TEST(process_times_out_when_conversion_never_completes);
+  RUN_TEST(start_reports_bus_failure);
+  RUN_TEST(process_rejects_null_arguments);
 
   return TEST_SUITE_END();
 }

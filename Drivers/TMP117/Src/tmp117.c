@@ -87,6 +87,12 @@
 /* Slack added to the calculated conversion time. */
 #define TMP117_CONV_MARGIN_MS       10U
 
+/* Extra time past conv_time_ms before a non-blocking measurement is
+   abandoned. Backstop for an unresponsive sensor, not a timing allowance -
+   without it a sensor that stops answering would wedge the state machine and
+   no further readings would ever be attempted. */
+#define TMP117_GRACE_MS             50U
+
 /* Private function prototypes -----------------------------------------------*/
 static TMP117_Status_t TMP117_ReadReg(TMP117_HandleTypeDef *handle,
                                       uint8_t reg,
@@ -236,6 +242,10 @@ TMP117_Status_t TMP117_Init(TMP117_HandleTypeDef *handle,
   handle->device_id = 0U;
   handle->revision = 0U;
   handle->conv_time_ms = 0U;
+  handle->state = TMP117_STATE_IDLE;
+  handle->ready_at = 0U;
+  handle->expire_at = 0U;
+  handle->last_status = TMP117_OK;
 
   /* Step 1: confirm a TMP117 is really there. */
   status = TMP117_ReadReg(handle, TMP117_REG_DEVICE_ID, &id);
@@ -459,4 +469,81 @@ TMP117_Status_t TMP117_Measure(TMP117_HandleTypeDef *handle, float *celsius)
   }
 
   return TMP117_ReadTemperature(handle, celsius);
+}
+
+TMP117_Status_t TMP117_Start(TMP117_HandleTypeDef *handle)
+{
+  TMP117_Status_t status;
+
+  if (handle == NULL)
+  {
+    return TMP117_ERR_PARAM;
+  }
+
+  status = TMP117_TriggerMeasurement(handle);
+  if (status != TMP117_OK)
+  {
+    handle->last_status = status;
+    handle->state = TMP117_STATE_IDLE;
+    return status;
+  }
+
+  handle->ready_at  = HAL_GetTick() + handle->conv_time_ms;
+  handle->expire_at = handle->ready_at + TMP117_GRACE_MS;
+  handle->state     = TMP117_STATE_CONVERTING;
+  handle->last_status = TMP117_OK;
+
+  return TMP117_OK;
+}
+
+TMP117_Result_t TMP117_Process(TMP117_HandleTypeDef *handle, float *celsius)
+{
+  bool ready = false;
+
+  if ((handle == NULL) || (celsius == NULL))
+  {
+    return TMP117_SAMPLE_FAILED;
+  }
+
+  if (handle->state != TMP117_STATE_CONVERTING)
+  {
+    return TMP117_IDLE;
+  }
+
+  /*
+   * Wraparound-safe deadline comparison: subtract, then interpret the
+   * difference as signed. Comparing the tick values directly breaks across
+   * the 32-bit rollover at ~49 days.
+   */
+  if ((int32_t)(HAL_GetTick() - handle->ready_at) < 0)
+  {
+    return TMP117_BUSY;   /* Still converting. */
+  }
+
+  handle->last_status = TMP117_IsDataReady(handle, &ready);
+  if (handle->last_status != TMP117_OK)
+  {
+    handle->state = TMP117_STATE_IDLE;
+    return TMP117_SAMPLE_FAILED;
+  }
+
+  if (!ready)
+  {
+    /* Late. Allow the grace period, then give up rather than staying in this
+       state forever and never sampling again. */
+    if ((int32_t)(HAL_GetTick() - handle->expire_at) >= 0)
+    {
+      handle->last_status = TMP117_ERR_TIMEOUT;
+      handle->state = TMP117_STATE_IDLE;
+      return TMP117_SAMPLE_FAILED;
+    }
+
+    return TMP117_BUSY;
+  }
+
+  handle->last_status = TMP117_ReadTemperature(handle, celsius);
+  handle->state = TMP117_STATE_IDLE;
+
+  return (handle->last_status == TMP117_OK) ? TMP117_SAMPLE_READY
+                                            : TMP117_SAMPLE_FAILED;
 }

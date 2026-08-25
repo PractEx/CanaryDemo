@@ -473,6 +473,184 @@ TEST(functions_reject_null_arguments)
   ASSERT_EQ_INT(0U, TMP117_GetConversionTimeMs(NULL));
 }
 
+
+/* ------------------------------------------------------------------------- */
+/* Non-blocking Start()/Process()                                            */
+/* ------------------------------------------------------------------------- */
+
+TEST(process_is_idle_before_start)
+{
+  I2C_HandleTypeDef hi2c = {0};
+  TMP117_HandleTypeDef tmp;
+  float celsius = 0.0f;
+
+  fake_i2c_reset();
+  make_tmp117(TMP117_I2C_ADDR_GND, 3200);
+  TMP117_Init(&tmp, &hi2c, TMP117_I2C_ADDR_GND);
+
+  /* Nothing started, so nothing to advance - and crucially it must not
+     invent a reading. */
+  ASSERT_EQ_INT(TMP117_IDLE, TMP117_Process(&tmp, &celsius));
+  ASSERT_NEAR(0.0f, celsius, 0.0001f);
+}
+
+TEST(process_reports_busy_until_conversion_time_elapses)
+{
+  I2C_HandleTypeDef hi2c = {0};
+  TMP117_HandleTypeDef tmp;
+  float celsius = 0.0f;
+
+  fake_i2c_reset();
+  make_tmp117(TMP117_I2C_ADDR_GND, 3200);
+  TMP117_Init(&tmp, &hi2c, TMP117_I2C_ADDR_GND);
+
+  /* Freeze simulated time so the deadline cannot pass. */
+  fake_hal_set_tick_per_transfer(0U);
+
+  ASSERT_EQ_INT(TMP117_OK, TMP117_Start(&tmp));
+  ASSERT_EQ_INT(TMP117_BUSY, TMP117_Process(&tmp, &celsius));
+  ASSERT_EQ_INT(TMP117_BUSY, TMP117_Process(&tmp, &celsius));
+
+  /* Nothing written while busy. */
+  ASSERT_NEAR(0.0f, celsius, 0.0001f);
+}
+
+TEST(process_yields_a_sample_once_the_deadline_passes)
+{
+  I2C_HandleTypeDef hi2c = {0};
+  TMP117_HandleTypeDef tmp;
+  float celsius = 0.0f;
+  int guard;
+
+  fake_i2c_reset();
+  make_tmp117(TMP117_I2C_ADDR_GND, 3200);
+  TMP117_Init(&tmp, &hi2c, TMP117_I2C_ADDR_GND);
+
+  ASSERT_EQ_INT(TMP117_OK, TMP117_Start(&tmp));
+
+  /*
+   * Time is advanced explicitly here. It has to be: Process() issues no bus
+   * traffic at all while the conversion is running, and the fake clock only
+   * ticks on transfers - so without this the loop would spin forever on
+   * TMP117_BUSY. That models the real system correctly, where time passes
+   * because the main loop keeps running, not because of I2C activity.
+   */
+  for (guard = 0; guard < 1000; guard++)
+  {
+    TMP117_Result_t r = TMP117_Process(&tmp, &celsius);
+    if (r != TMP117_BUSY)
+    {
+      ASSERT_EQ_INT(TMP117_SAMPLE_READY, r);
+      break;
+    }
+    fake_hal_set_tick(fake_hal_get_tick() + 1U);
+  }
+
+  ASSERT_TRUE(guard < 1000);
+  ASSERT_NEAR(25.0f, celsius, 0.0001f);
+
+  /* Back to idle, so the next Start() is what drives the next reading. */
+  ASSERT_EQ_INT(TMP117_IDLE, TMP117_Process(&tmp, &celsius));
+}
+
+TEST(process_does_not_poll_the_bus_while_converting)
+{
+  I2C_HandleTypeDef hi2c = {0};
+  TMP117_HandleTypeDef tmp;
+  FakeI2CDevice *dev;
+  float celsius = 0.0f;
+  uint32_t reads_before;
+
+  fake_i2c_reset();
+  dev = make_tmp117(TMP117_I2C_ADDR_GND, 3200);
+  TMP117_Init(&tmp, &hi2c, TMP117_I2C_ADDR_GND);
+
+  fake_hal_set_tick_per_transfer(0U);   /* Freeze time */
+  ASSERT_EQ_INT(TMP117_OK, TMP117_Start(&tmp));
+
+  reads_before = dev->read_count;
+
+  /* The whole point of the refactor: spinning on Process() must NOT generate
+     bus traffic before the conversion could possibly be finished. The old
+     blocking Measure() issued ~275 reads across the same interval. */
+  for (int i = 0; i < 50; i++)
+  {
+    ASSERT_EQ_INT(TMP117_BUSY, TMP117_Process(&tmp, &celsius));
+  }
+
+  ASSERT_EQ_INT(reads_before, dev->read_count);
+}
+
+TEST(process_times_out_when_conversion_never_completes)
+{
+  I2C_HandleTypeDef hi2c = {0};
+  TMP117_HandleTypeDef tmp;
+  FakeI2CDevice *dev;
+  float celsius = 99.0f;
+  int guard;
+
+  fake_i2c_reset();
+  dev = make_tmp117(TMP117_I2C_ADDR_GND, 3200);
+  TMP117_Init(&tmp, &hi2c, TMP117_I2C_ADDR_GND);
+
+  /* Cleared BEFORE Start(), so the trigger write does not arm data-ready.
+     Clearing it afterwards would leave the flag already set and the
+     conversion would succeed immediately. */
+  dev->on_write = NULL;
+  ASSERT_EQ_INT(TMP117_OK, TMP117_Start(&tmp));
+
+  for (guard = 0; guard < 2000; guard++)
+  {
+    if (TMP117_Process(&tmp, &celsius) == TMP117_SAMPLE_FAILED)
+    {
+      break;
+    }
+    fake_hal_set_tick(fake_hal_get_tick() + 1U);
+  }
+
+  ASSERT_TRUE(guard < 2000);
+  ASSERT_EQ_INT(TMP117_ERR_TIMEOUT, tmp.last_status);
+
+  /* Must return to idle, or the sensor would never be read again. */
+  ASSERT_EQ_INT(TMP117_IDLE, TMP117_Process(&tmp, &celsius));
+
+  /* And a failed reading must not overwrite the caller's data. */
+  ASSERT_NEAR(99.0f, celsius, 0.0001f);
+}
+
+TEST(start_reports_bus_failure)
+{
+  I2C_HandleTypeDef hi2c = {0};
+  TMP117_HandleTypeDef tmp;
+  float celsius = 0.0f;
+
+  fake_i2c_reset();
+  make_tmp117(TMP117_I2C_ADDR_GND, 3200);
+  TMP117_Init(&tmp, &hi2c, TMP117_I2C_ADDR_GND);
+
+  fake_i2c_fail_next(1);
+  ASSERT_EQ_INT(TMP117_ERR_I2C, TMP117_Start(&tmp));
+
+  /* A failed start must leave the machine idle rather than stranded in
+     CONVERTING waiting for a conversion that was never begun. */
+  ASSERT_EQ_INT(TMP117_IDLE, TMP117_Process(&tmp, &celsius));
+}
+
+TEST(process_rejects_null_arguments)
+{
+  I2C_HandleTypeDef hi2c = {0};
+  TMP117_HandleTypeDef tmp;
+  float celsius;
+
+  fake_i2c_reset();
+  make_tmp117(TMP117_I2C_ADDR_GND, 3200);
+  TMP117_Init(&tmp, &hi2c, TMP117_I2C_ADDR_GND);
+
+  ASSERT_EQ_INT(TMP117_ERR_PARAM, TMP117_Start(NULL));
+  ASSERT_EQ_INT(TMP117_SAMPLE_FAILED, TMP117_Process(NULL, &celsius));
+  ASSERT_EQ_INT(TMP117_SAMPLE_FAILED, TMP117_Process(&tmp, NULL));
+}
+
 /* ------------------------------------------------------------------------- */
 /* Coexistence with the BMP384                                               */
 /* ------------------------------------------------------------------------- */
@@ -537,6 +715,14 @@ int main(void)
   RUN_TEST(bus_failure_propagates_from_measure);
   RUN_TEST(data_ready_reports_false_on_bus_error);
   RUN_TEST(functions_reject_null_arguments);
+
+  RUN_TEST(process_is_idle_before_start);
+  RUN_TEST(process_reports_busy_until_conversion_time_elapses);
+  RUN_TEST(process_yields_a_sample_once_the_deadline_passes);
+  RUN_TEST(process_does_not_poll_the_bus_while_converting);
+  RUN_TEST(process_times_out_when_conversion_never_completes);
+  RUN_TEST(start_reports_bus_failure);
+  RUN_TEST(process_rejects_null_arguments);
 
   RUN_TEST(shares_bus_without_disturbing_bmp384);
 

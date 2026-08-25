@@ -206,6 +206,22 @@ typedef struct
                                          than recomputing it.                */
 } BMP384_Calib_t;
 
+/** Where a measurement has got to. Internal to the driver. */
+typedef enum
+{
+  BMP384_STATE_IDLE = 0,      /*!< Nothing in flight                         */
+  BMP384_STATE_CONVERTING     /*!< Conversion started, awaiting the result   */
+} BMP384_State_t;
+
+/** What BMP384_Process() did on this call. */
+typedef enum
+{
+  BMP384_IDLE = 0,        /*!< No measurement running; nothing to do         */
+  BMP384_BUSY,            /*!< Conversion still in progress                  */
+  BMP384_SAMPLE_READY,    /*!< A new reading was written to the out-param    */
+  BMP384_SAMPLE_FAILED    /*!< Reading abandoned; handle->last_status says why */
+} BMP384_Result_t;
+
 /**
   * Driver handle - one per physical sensor.
   *
@@ -227,6 +243,12 @@ typedef struct
                                          settings in use, worst case         */
   BMP384_Config_t    config;        /*!< Configuration currently in effect   */
   BMP384_Calib_t     calib;         /*!< Factory trimming parameters         */
+
+  /* Non-blocking measurement state - see BMP384_Start()/BMP384_Process(). */
+  BMP384_State_t     state;
+  uint32_t           ready_at;      /*!< Tick the conversion should be done  */
+  uint32_t           expire_at;     /*!< Tick we stop waiting for it         */
+  BMP384_Status_t    last_status;   /*!< Why the last attempt failed         */
 } BMP384_HandleTypeDef;
 
 /** One compensated measurement, in real-world units. */
@@ -316,6 +338,43 @@ BMP384_Status_t BMP384_Measure(BMP384_HandleTypeDef *handle,
   *         configuration. Grows as you raise the oversampling settings.
   */
 uint32_t BMP384_GetConversionTimeMs(const BMP384_HandleTypeDef *handle);
+
+/* --- Non-blocking measurement ---------------------------------------------
+ *
+ * The pair below does the same job as BMP384_Measure() without ever waiting.
+ * Call Start() when you want a reading, then Process() every pass of your main
+ * loop until it returns something other than BMP384_BUSY:
+ *
+ *   if (tick_arrived) { BMP384_Start(&bmp); }
+ *
+ *   switch (BMP384_Process(&bmp, &data))
+ *   {
+ *     case BMP384_SAMPLE_READY:  use(&data);              break;
+ *     case BMP384_SAMPLE_FAILED: report(bmp.last_status); break;
+ *     default:                                            break;
+ *   }
+ *
+ * Process() performs at most one short I2C transaction per call. It waits out
+ * the conversion using conv_time_ms rather than polling the data-ready flag,
+ * so the bus stays idle in between instead of being hammered for the whole
+ * conversion the way BMP384_Measure() does.
+ */
+
+/**
+  * @brief  Begin a measurement and arm its deadlines.
+  * @retval BMP384_OK, or the error that stopped it starting. Calling this
+  *         while a conversion is already running restarts it.
+  */
+BMP384_Status_t BMP384_Start(BMP384_HandleTypeDef *handle);
+
+/**
+  * @brief  Advance the measurement by one step, without blocking.
+  * @param  data  Written only when BMP384_SAMPLE_READY is returned; left
+  *               untouched otherwise, so a failed reading never replaces good
+  *               data with invented data.
+  */
+BMP384_Result_t BMP384_Process(BMP384_HandleTypeDef *handle,
+                               BMP384_Data_t *data);
 
 #ifdef __cplusplus
 }
